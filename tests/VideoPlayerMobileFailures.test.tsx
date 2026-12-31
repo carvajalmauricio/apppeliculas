@@ -100,6 +100,26 @@ describe('VideoPlayer Mobile Failures', () => {
     expect(mockSocket.emit).not.toHaveBeenCalledWith('play', expect.anything())
   })
 
+  it('recovers a failed guest stream at the latest host position after metadata loads', () => {
+    render(<VideoPlayer roomId={roomId} videoUrl="https://example.com/stream/token" socket={mockSocket} />)
+    const video = document.querySelector('video')!
+    Object.defineProperty(video, 'readyState', { value: 0, configurable: true })
+    Object.defineProperty(video, 'error', { value: { code: 2 }, configurable: true })
+    video.load = vi.fn(() => Object.defineProperty(video, 'error', { value: null }))
+    fireEvent.error(video)
+    expect(screen.getByRole('alert')).toHaveTextContent('código 2')
+    const sync = vi.mocked(mockSocket.on).mock.calls.find(([event]) => event === 'sync-check')![1]
+    act(() => { sync({ time: 14, isPlaying: true }) })
+    expect(video.currentTime).toBe(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar carga' }))
+    expect(video.load).toHaveBeenCalledOnce()
+    expect(video.play).toHaveBeenCalledOnce()
+    Object.defineProperty(video, 'readyState', { value: 1 })
+    fireEvent.loadedMetadata(video)
+    expect(video.currentTime).toBe(14)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('handles video error gracefully in safePlay', () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})

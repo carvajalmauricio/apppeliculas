@@ -17,6 +17,10 @@ const createMockSocket = () => ({
 // Mock HTMLMediaElement
 beforeEach(() => {
   vi.clearAllMocks()
+  Object.defineProperty(window.HTMLMediaElement.prototype, 'readyState', {
+    configurable: true,
+    value: 4,
+  })
   
   Object.defineProperty(window.HTMLMediaElement.prototype, 'play', {
     configurable: true,

@@ -39,6 +39,20 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
   const [isLocalBuffered, setIsLocalBuffered] = useState(false)
   const [bufferingTimeout, setBufferingTimeout] = useState<NodeJS.Timeout | null>(null)
   const [autoPlayBlocked, setAutoPlayBlocked] = useState(false)
+  const pendingTime = useRef<number | null>(null)
+  const roomPlaying = useRef(false)
+  const mediaFailed = useRef(false)
+  const syncPosition = useCallback((time: number, tolerance = 0) => {
+    const video = videoRef.current
+    if (!video || !Number.isFinite(time) || time < 0) return
+    if (video.readyState === 0 || video.error || mediaFailed.current) {
+      pendingTime.current = time
+      return
+    }
+    pendingTime.current = null
+    if (Math.abs(video.currentTime - time) > tolerance) video.currentTime = time
+  }, [])
+
   const waitingForTap = useRef(false)
   const audioEnabled = useRef(false)
   const playAttempt = useRef(0)
@@ -59,7 +73,6 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
   const [seekPreview, setSeekPreview] = useState<number | null>(null)
   const isRemoteUpdate = useRef(false)
   const [processedUrl, setProcessedUrl] = useState(videoUrl)
-  const proxyFallbackTried = useRef(false)
   const lastTapRef = useRef<number>(0)
   const touchStartRef = useRef<ReactTouch | null>(null)
   const seekAnimationKey = useRef(0)
@@ -202,9 +215,24 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     }
     clearPlayBlock()
     setPlaybackError(null)
+    pendingTime.current = null
+    mediaFailed.current = false
+    roomPlaying.current = false
     setProcessedUrl(fixUrl(videoUrl))
-    proxyFallbackTried.current = false
   }, [videoUrl, clearPlayBlock])
+
+  const reportMediaError = useCallback((code: number) => {
+    clearPlayBlock()
+    mediaFailed.current = true
+    setIsPlaying(false)
+    const messages: Record<number, string> = {
+      1: 'Se interrumpió la carga del video.',
+      2: 'La descarga se interrumpió. Comprueba la conexión o prueba otra red.',
+      3: 'El dispositivo no pudo decodificar el video o el audio.',
+      4: 'El navegador no pudo abrir la fuente. El formato puede ser incompatible o el proveedor puede haber rechazado el enlace.',
+    }
+    setPlaybackError((messages[code] || 'No se pudo cargar el video.') + ' (código ' + code + ')')
+  }, [clearPlayBlock])
 
   const safePlay = useCallback((reason: string) => {
     const video = videoRef.current
@@ -221,36 +249,17 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     }
 
     const localPlay = reason === 'user-gesture' || reason === 'host-click'
-    if (waitingForTap.current && !localPlay) return
+    if (mediaFailed.current || (waitingForTap.current && !localPlay)) return
     const attempt = ++playAttempt.current
 
-    if (video.error) {
-      clearPlayBlock()
-      if (typeof video.error.code === 'number' && video.error.code !== 0) {
-        if (video.error.code === 4) {
-          console.error('Video element has error: code=%s, message=%s', video.error.code, video.error.message || 'unknown')
-          if (process.env.NODE_ENV !== 'production' && !proxyFallbackTried.current) {
-            proxyFallbackTried.current = true
-            const proxied = `/api/proxy-video?url=${encodeURIComponent(videoUrl)}`
-            console.warn('Video error code 4, retrying through proxy', { reason, proxied })
-            setProcessedUrl(proxied)
-            video.src = proxied
-            video.load()
-            setPlaybackError(null)
-            return
-          }
-          setPlaybackError('No se pudo reproducir el video tras reintentar. Verifica que el MP4 sea válido y accesible (CORS/HTTPS).')
-          setIsPlaying(false)
-          return
-        }
-
-        console.error(`Video element has error: code=${video.error.code}, message=${video.error.message}`)
-        setPlaybackError(`No se pudo reproducir el video (código ${video.error.code}). Verifica que el MP4 sea accesible.`)
-        setIsPlaying(false)
-        return
+    if (video.error?.code) {
+      if (video.error.code === 4) {
+        console.error('Video element has error: code=%s, message=%s', video.error.code, video.error.message || 'unknown')
       }
-      console.warn('Video element reports error without code, attempting play anyway:', video.error)
+      reportMediaError(video.error.code)
+      return
     }
+    if (video.error) console.warn('Video element reports error without code, attempting play anyway:', video.error)
 
     // Call play synchronously on tap, even before Safari has loaded metadata.
     if (localPlay && !audioEnabled.current) {
@@ -274,6 +283,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
         return
       }
       clearPlayBlock()
+      mediaFailed.current = true
       setPlaybackError(name === 'NotSupportedError'
         ? 'El navegador no admite este video o el enlace ya no está disponible. Prueba un MP4 con video H.264 y audio AAC.'
         : 'No se pudo cargar el video. Comprueba la conexión y el enlace.')
@@ -284,7 +294,17 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     } catch (error) {
       onFailure(error)
     }
-  }, [clearPlayBlock, validSource, videoUrl])
+  }, [clearPlayBlock, reportMediaError, validSource])
+
+  const retryVideo = () => {
+    const video = videoRef.current
+    if (!video) return
+    if (pendingTime.current === null) pendingTime.current = video.currentTime
+    mediaFailed.current = false
+    setPlaybackError(null)
+    video.load()
+    if (isHost || roomPlaying.current) safePlay('user-gesture')
+  }
 
   // Connect to socket
   useEffect(() => {
@@ -348,11 +368,8 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     socket.on('play', ({ time }: { time: number }) => {
       console.log(`Received play event at ${time}s`);
       if (videoRef.current) {
-        const diff = Math.abs(videoRef.current.currentTime - time);
-        if (diff > 0.5) {
-          console.log(`Syncing time from ${videoRef.current.currentTime}s to ${time}s`);
-          videoRef.current.currentTime = time;
-        }
+        roomPlaying.current = true
+        syncPosition(time, 0.5)
         isRemoteUpdate.current = true;
         safePlay('remote-play');
         console.log('Video playing');
@@ -361,11 +378,12 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
 
     socket.on('pause', ({ time }: { time: number }) => {
       clearPlayBlock()
+      roomPlaying.current = false
       console.log(`Received pause event at ${time}s`);
       if (videoRef.current) {
         isRemoteUpdate.current = true;
         videoRef.current.pause();
-        videoRef.current.currentTime = time;
+        syncPosition(time)
         setIsPlaying(false);
         console.log('Video paused');
       }
@@ -374,18 +392,15 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     socket.on('seek', ({ time }: { time: number }) => {
       console.log(`Received seek event to ${time}s`);
       if (videoRef.current) {
-        videoRef.current.currentTime = time;
+        syncPosition(time)
         console.log('Video seeked');
       }
     })
 
     socket.on('sync-response', ({ time, isPlaying: remoteIsPlaying }: { time: number, isPlaying: boolean }) => {
         if (videoRef.current) {
-            const diff = Math.abs(videoRef.current.currentTime - time);
-            if (diff > 1) { // Only sync if difference is significant
-                videoRef.current.currentTime = time;
-            }
-            
+            roomPlaying.current = remoteIsPlaying
+            syncPosition(time, 1)
             if (!remoteIsPlaying) clearPlayBlock()
             if (remoteIsPlaying && videoRef.current.paused) {
               safePlay('sync-response');
@@ -399,14 +414,10 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     socket.on('sync-check', ({ time, isPlaying: remoteIsPlaying, sentAt }: { time: number, isPlaying: boolean, sentAt?: number }) => {
       if (videoRef.current && !isHost) { // Only non-hosts sync to host
          if (!remoteIsPlaying) clearPlayBlock()
-         const networkDelay = sentAt ? (Date.now() - sentAt) / 1000 : 0;
-         const targetTime = time + networkDelay;
-         const diff = Math.abs(videoRef.current.currentTime - targetTime);
-         if (diff > 1.5) { // tighten drift threshold with latency compensation
-           console.log("Drift detected, syncing...", { targetTime, diff });
-           videoRef.current.currentTime = targetTime;
-         }
-             
+         roomPlaying.current = remoteIsPlaying
+         const delay = sentAt && remoteIsPlaying ? Math.max(0, Math.min(2, (Date.now() - sentAt) / 1000)) : 0
+         // Avoid repeatedly cancelling a slow seek on mobile connections.
+         if (!videoRef.current.seeking) syncPosition(time + delay, 1.5)
          if (remoteIsPlaying !== !videoRef.current.paused) {
          if (remoteIsPlaying) safePlay('sync-check');
            else videoRef.current.pause();
@@ -427,10 +438,8 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       const video = videoRef.current;
       if (!video || Number.isNaN(time)) return;
 
-      const diff = Math.abs(video.currentTime - time);
-      if (diff > 0.5) {
-        video.currentTime = time;
-      }
+      roomPlaying.current = persistedPlaying
+      syncPosition(time, 0.5)
 
       if (persistedPlaying) {
         safePlay('persisted-state');
@@ -454,7 +463,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       socket.off('host-changed')
       socket.off('persisted-state')
     }
-  }, [bufferingTimeout, clearPlayBlock, isHost, roomId, safePlay, socket, username])
+  }, [bufferingTimeout, clearPlayBlock, isHost, roomId, safePlay, socket, syncPosition, username])
 
   // Periodic time update from host
     useEffect(() => {
@@ -1050,13 +1059,16 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       )}
       
       {playbackError && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/90 backdrop-blur-sm">
+        <div className="absolute inset-0 z-50 overflow-auto flex items-center justify-center bg-black/90 backdrop-blur-sm">
           <div className="text-center px-6 py-8 max-w-md">
             <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-red-500/20 flex items-center justify-center">
               <VolumeX className="w-8 h-8 text-red-400" />
             </div>
             <p className="text-white font-semibold text-lg mb-2">Error de reproducción</p>
-            <p className="text-gray-400 text-sm">{playbackError}</p>
+            <p role="alert" className="text-gray-300 text-sm">{playbackError}</p>
+            <button type="button" onClick={retryVideo} className="mt-3 rounded-lg bg-blue-600 px-4 py-2 text-white">
+              Reintentar carga
+            </button>
           </div>
         </div>
       )}
@@ -1080,7 +1092,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       <video
         ref={videoRef}
         src={validSource ? processedUrl : undefined}
-        className="w-full h-auto touch-manipulation select-none"
+        className="w-full h-auto min-h-64 touch-manipulation select-none"
         playsInline
         preload="metadata"
         muted={isMuted}
@@ -1088,11 +1100,10 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
           clearPlayBlock()
           setPlaybackError(null)
         }}
-        onError={() => {
-          clearPlayBlock()
-          setIsPlaying(false)
-          setPlaybackError('No se pudo cargar el video. Comprueba si el enlace caducó o si el proveedor permite reproducirlo en este dispositivo.')
+        onLoadedMetadata={() => {
+          if (pendingTime.current !== null) syncPosition(pendingTime.current)
         }}
+        onError={(event) => reportMediaError(event.currentTarget.error?.code ?? 0)}
         onPlay={() => {
           setIsPlaying(true)
           bumpControls()
