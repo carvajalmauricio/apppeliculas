@@ -1,6 +1,7 @@
 "use client"
 
 import { useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { createRoom } from '@/lib/actions'
 import { Link2, Loader2, Play, AlertCircle } from 'lucide-react'
 
@@ -10,7 +11,8 @@ interface Props {
 
 const MP4_REGEX = /\.mp4(\?.*)?$/i
 
-export default function CreateRoomForm({ action }: Props) {
+export default function CreateRoomForm({ action = createRoom }: Props) {
+  const router = useRouter()
   const [error, setError] = useState<string | null>(null)
   const [value, setValue] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -34,6 +36,7 @@ export default function CreateRoomForm({ action }: Props) {
 
   const onSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    if (submitting) return
     setError(null)
 
     const normalized = normalizeUrl(value.trim())
@@ -52,8 +55,26 @@ export default function CreateRoomForm({ action }: Props) {
     setSubmitting(true)
     const formData = new FormData()
     formData.set('videoUrl', normalized)
-    if (action) {
-      await action(formData)
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    try {
+      const result = await Promise.race([
+        action(formData),
+        new Promise<{ error: string }>((resolve) => {
+          timeout = setTimeout(() => {
+            resolve({ error: 'La solicitud tardó demasiado. Intenta de nuevo.' })
+          }, 15000)
+        }),
+      ])
+      if ('error' in result) {
+        setError(result.error)
+        return
+      }
+      router.push(`/room/${result.roomId}`)
+    } catch {
+      setError('No se pudo crear la sala. Intenta de nuevo.')
+    } finally {
+      clearTimeout(timeout)
+      setSubmitting(false)
     }
   }
 
