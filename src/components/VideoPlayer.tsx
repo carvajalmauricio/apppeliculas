@@ -26,6 +26,16 @@ interface VideoPlayerProps {
   isHostExternal?: boolean
 }
 
+type AudioVideo = HTMLVideoElement & {
+  audioTracks?: ArrayLike<{ language: string, enabled: boolean }>
+}
+
+function audioLabel(code: string, index: number) {
+  if (/^(spa|es)(-|$)/i.test(code)) return 'Español'
+  if (/^(eng|en)(-|$)/i.test(code)) return 'Inglés'
+  return code && code !== 'und' ? code : `Pista ${index + 1}`
+}
+
 export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = 'connected', username = 'Invitado', users = [], onTransferHost, micMuted = false, onToggleMic, onOpenChat, isHostExternal }: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -235,24 +245,42 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
   }, [clearPlayBlock])
 
   const [reloadCount, setReloadCount] = useState(0)
-  const useMkvAdapter = validSource && /^https:\/\/megadl\.boats\/download\/[^/?#]+\.mkv(?:[?#]|$)/i.test(videoUrl)
+  const [audio, setAudio] = useState<{url: string, languages: string[], index: number, native: boolean}>()
+  const selected = audio?.url === videoUrl ? audio : undefined
+  const mp4Track = selected && !selected.native && selected.index >= 0 ? selected.index : undefined
+  const switching = useRef<{playing: boolean} | null>(null)
+  useEffect(() => {
+    if (!validSource || !/\.mp4(?:[?#]|$)/i.test(videoUrl) || !window.MediaSource) return
+    const controller = new AbortController()
+    const { signal } = controller
+    import('../lib/mkv').then(async ({ mp4Languages }) => {
+      const languages = await mp4Languages(videoUrl, signal)
+      if (!signal.aborted && languages.length > 1 && ((videoRef.current as AudioVideo)?.audioTracks?.length ?? 0) < 2) {
+        setAudio({ url: videoUrl, languages, index: -1, native: false })
+      }
+    }).catch(() => { /* Keep direct playback when metadata is inaccessible. */ })
+    return () => controller.abort()
+  }, [videoUrl, validSource])
+
+  const useMkvAdapter = mp4Track !== undefined || validSource && /^https:\/\/megadl\.boats\/download\/[^/?#]+\.mkv(?:[?#]|$)/i.test(videoUrl)
   useEffect(() => {
     const video = videoRef.current
     if (!video || !useMkvAdapter) return
     const controller = new AbortController()
     const { signal } = controller
     import('../lib/mkv').then(({ attachMkv }) => {
-      if (!signal.aborted) return attachMkv(video, videoUrl, signal)
+      if (!signal.aborted) return attachMkv(video, videoUrl, signal, mp4Track)
     }).catch(error => {
       if (signal.aborted) return
+      switching.current = null
       clearPlayBlock()
       mediaFailed.current = true
       setIsPlaying(false)
       setPlaybackError(error instanceof Error && /^(El |Este |Los |Se |No )/.test(error.message)
-        ? error.message : 'No se pudo leer el MKV. Comprueba el enlace y la compatibilidad del navegador.')
+        ? error.message : 'No se pudo leer el archivo. Comprueba el enlace y la compatibilidad del navegador.')
     })
     return () => controller.abort()
-  }, [useMkvAdapter, videoUrl, reloadCount, clearPlayBlock])
+  }, [useMkvAdapter, mp4Track, videoUrl, reloadCount, clearPlayBlock])
 
   const safePlay = useCallback((reason: string) => {
     const video = videoRef.current
@@ -1125,7 +1153,18 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
           setPlaybackError(null)
         }}
         onLoadedMetadata={() => {
+          const tracks = (videoRef.current as AudioVideo)?.audioTracks
+          if (!useMkvAdapter && tracks && tracks.length > 1) {
+            const list = Array.from(tracks)
+            setAudio({ url: videoUrl, languages: list.map(t => t.language), index: list.findIndex(t => t.enabled), native: true })
+          }
           if (pendingTime.current !== null) syncPosition(pendingTime.current)
+          const resume = switching.current?.playing
+          switching.current = null
+          if (resume) {
+            isRemoteUpdate.current = true
+            safePlay('audio')
+          }
         }}
         onError={(event) => reportMediaError(event.currentTarget.error?.code ?? 0)}
         onPlay={() => {
@@ -1140,6 +1179,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
           }
         }}
         onPause={() => {
+          if (switching.current) return
           setIsPlaying(false)
           bumpControls()
           if (isRemoteUpdate.current) {
@@ -1183,6 +1223,31 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
             onBumpControls={bumpControls}
           />
 
+          {selected && (
+            <select aria-label="Idioma de audio" value={selected.index}
+              className="absolute top-14 right-3 z-50 rounded-lg bg-black/85 p-2 text-sm text-white"
+              onClick={e => e.stopPropagation()}
+              onChange={e => {
+                const video = videoRef.current as AudioVideo | null
+                if (!video) return
+                const index = Number(e.target.value)
+                if (selected.native && video.audioTracks) {
+                  Array.from(video.audioTracks).forEach((track, i) => { track.enabled = i === index })
+                } else {
+                  switching.current = { playing: switching.current?.playing ?? !video.paused }
+                  pendingTime.current ??= video.currentTime
+                  mediaFailed.current = false
+                  setPlaybackError(null)
+                }
+                setAudio({ ...selected, index })
+                bumpControls()
+              }}>
+              <option value={-1} disabled>Audio · Automático</option>
+              {selected.languages.map((code, i) => (
+                <option key={i} value={i}>Audio · {audioLabel(code, i)}</option>
+              ))}
+            </select>
+          )}
           <VideoControls
             showControls={showControls}
             mediaState={mediaState}

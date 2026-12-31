@@ -1,6 +1,6 @@
 import {
   AppendOnlyStreamTarget, CustomSource, EncodedAudioPacketSource, EncodedPacketSink,
-  EncodedVideoPacketSource, Input, MATROSKA, Mp4OutputFormat, Output,
+  EncodedVideoPacketSource, Input, MATROSKA, MP4, Mp4OutputFormat, Output,
 } from 'mediabunny'
 
 async function readRange(source: string, start: number, end: number, signal: AbortSignal) {
@@ -14,13 +14,48 @@ async function readRange(source: string, start: number, end: number, signal: Abo
   return response
 }
 
-export async function attachMkv(video: HTMLVideoElement, source: string, signal: AbortSignal) {
+function mp4Input(url: string, signal: AbortSignal) {
+  return new Input({
+    formats: [MP4],
+    source: new CustomSource({
+      prefetchProfile: 'network',
+      async getSize() {
+        const response = await fetch(url, { method: 'HEAD', signal })
+        const size = Number(response.headers.get('Content-Length'))
+        if (!response.ok || !size) throw new Error('No se pudo consultar el MP4.')
+        return size
+      },
+      async read(start, end) {
+        const response = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` }, signal })
+        if (response.status !== 206) {
+          await response.body?.cancel()
+          throw new Error('El proveedor no admite lectura por fragmentos.')
+        }
+        return new Uint8Array(await response.arrayBuffer())
+      },
+    }),
+  })
+}
+
+export async function mp4Languages(url: string, signal: AbortSignal) {
+  const input = mp4Input(url, signal)
+  try {
+    const tracks = await input.getAudioTracks()
+    if (tracks.length < 2 || await (await input.getPrimaryVideoTrack())?.getCodec() !== 'avc') return []
+    if (!(await Promise.all(tracks.map(t => t.getCodec()))).every(codec => codec === 'aac')) return []
+    return await Promise.all(tracks.map(t => t.getLanguageCode()))
+  } finally {
+    input.dispose()
+  }
+}
+
+export async function attachMkv(video: HTMLVideoElement, source: string, signal: AbortSignal, mp4Track?: number) {
   const Managed = (window as Window & { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource
   const Media = window.MediaSource || Managed
   if (!Media) throw new Error('Este navegador no admite reproducción MKV por fragmentos.')
   const media = new Media()
   const objectUrl = URL.createObjectURL(media)
-  const input = new Input({
+  const input = mp4Track !== undefined ? mp4Input(source, signal) : new Input({
     formats: [MATROSKA],
     source: new CustomSource({
       prefetchProfile: 'network',
@@ -51,14 +86,15 @@ export async function attachMkv(video: HTMLVideoElement, source: string, signal:
   video.src = objectUrl
   await opened
   const picture = await input.getPrimaryVideoTrack()
-  const sound = (await input.getAudioTracks()).find(track => track.codec === 'aac')
-  if (!picture || await picture.getCodec() !== 'avc') throw new Error('Este MKV necesita video H.264.')
+  const tracks = await input.getAudioTracks()
+  const sound = mp4Track !== undefined ? tracks[mp4Track] : tracks.find(track => track.codec === 'aac')
+  if (!picture || await picture.getCodec() !== 'avc') throw new Error('Este archivo necesita video H.264.')
   const videoConfig = await picture.getDecoderConfig()
   const audioConfig = await sound?.getDecoderConfig()
   if (!videoConfig || !sound || !audioConfig) throw new Error('Se necesita una pista de audio AAC y video H.264.')
   const duration = await input.getDurationFromMetadata() ?? await input.computeDuration()
   const mime = `video/mp4; codecs="${videoConfig.codec},${audioConfig.codec}"`
-  if (!Media.isTypeSupported(mime)) throw new Error('Los códecs del MKV no son compatibles con este dispositivo.')
+  if (!Media.isTypeSupported(mime)) throw new Error('Los códecs del archivo no son compatibles con este dispositivo.')
   const buffer = media.addSourceBuffer(mime)
   media.duration = duration
   const videoSink = new EncodedPacketSink(picture)
@@ -89,7 +125,7 @@ export async function attachMkv(video: HTMLVideoElement, source: string, signal:
     const start = video.currentTime > 0
       ? await videoSink.getKeyPacket(video.currentTime) ?? await videoSink.getFirstPacket()
       : await videoSink.getFirstPacket()
-    if (!start) throw new Error('El MKV no contiene fotogramas reproducibles.')
+    if (!start) throw new Error('El archivo no contiene fotogramas reproducibles.')
     const firstAudio = video.currentTime > 0
       ? await audioSink.getPacket(start.timestamp) ?? await audioSink.getFirstPacket()
       : await audioSink.getFirstPacket()
