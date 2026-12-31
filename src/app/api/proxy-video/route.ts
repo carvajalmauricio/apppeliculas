@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 export async function GET(request: NextRequest) {
+  if (process.env.NODE_ENV === 'production') {
+    return new NextResponse(null, { status: 404 })
+  }
+
   const searchParams = request.nextUrl.searchParams
   const targetUrl = searchParams.get('url')
 

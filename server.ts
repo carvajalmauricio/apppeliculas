@@ -18,7 +18,7 @@ app.prepare().then(() => {
   const io = new Server(httpServer, {
     path: '/socket.io',
     cors: {
-      origin: process.env.NEXT_PUBLIC_APP_URL || '*',
+      origin: process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || '*',
       methods: ['GET', 'POST'],
       credentials: true,
     },
