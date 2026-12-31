@@ -234,12 +234,32 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     setPlaybackError((messages[code] || 'No se pudo cargar el video.') + ' (código ' + code + ')')
   }, [clearPlayBlock])
 
+  const [reloadCount, setReloadCount] = useState(0)
+  const useMkvAdapter = validSource && /^https:\/\/megadl\.boats\/download\/[^/?#]+\.mkv(?:[?#]|$)/i.test(videoUrl)
+  useEffect(() => {
+    const video = videoRef.current
+    if (!video || !useMkvAdapter) return
+    const controller = new AbortController()
+    const { signal } = controller
+    import('../lib/mkv').then(({ attachMkv }) => {
+      if (!signal.aborted) return attachMkv(video, videoUrl, signal)
+    }).catch(error => {
+      if (signal.aborted) return
+      clearPlayBlock()
+      mediaFailed.current = true
+      setIsPlaying(false)
+      setPlaybackError(error instanceof Error && /^(El |Este |Los |Se |No )/.test(error.message)
+        ? error.message : 'No se pudo leer el MKV. Comprueba el enlace y la compatibilidad del navegador.')
+    })
+    return () => controller.abort()
+  }, [useMkvAdapter, videoUrl, reloadCount, clearPlayBlock])
+
   const safePlay = useCallback((reason: string) => {
     const video = videoRef.current
     if (!video) return
 
     if (!validSource) {
-      console.warn('Formato no soportado, solo MP4. Motivo:', reason)
+      console.warn('Formato no soportado, MP4 o MKV. Motivo:', reason)
       return
     }
 
@@ -302,6 +322,10 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     if (pendingTime.current === null) pendingTime.current = video.currentTime
     mediaFailed.current = false
     setPlaybackError(null)
+    if (useMkvAdapter) {
+      setReloadCount(count => count + 1)
+      return
+    }
     video.load()
     if (isHost || roomPlaying.current) safePlay('user-gesture')
   }
@@ -563,7 +587,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     }
 
     if (!validSource) {
-      console.warn('Solo se permiten videos MP4')
+      console.warn('Se admiten videos MP4 y MKV')
       return
     }
     
@@ -1053,7 +1077,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
               <Settings className="w-8 h-8 text-red-400" />
             </div>
             <p className="text-white font-semibold text-lg mb-2">Formato no soportado</p>
-            <p className="text-gray-400 text-sm">Solo se permiten videos MP4. Por favor, actualiza la fuente del video.</p>
+            <p className="text-gray-400 text-sm">Se admiten MP4, MKV y enlaces sin extensión. Por favor, actualiza la fuente del video.</p>
           </div>
         </div>
       )}
@@ -1091,7 +1115,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       {/* Video element */}
       <video
         ref={videoRef}
-        src={validSource ? processedUrl : undefined}
+        src={validSource && !useMkvAdapter ? processedUrl : undefined}
         className="w-full h-auto min-h-64 touch-manipulation select-none"
         playsInline
         preload="metadata"

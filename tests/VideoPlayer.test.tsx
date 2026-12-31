@@ -49,11 +49,17 @@ describe('VideoPlayer Component', () => {
     expect(videoElement).toHaveAttribute('playsinline')
   })
 
-  it('bloquea fuentes que no sean MP4', () => {
-    render(<VideoPlayer roomId={roomId} videoUrl="https://example.com/video.mkv" socket={mockSocket} />)
+  it('conserva enlaces MKV con token', () => {
+    const source = 'https://example.com/movie.MKV?download_token=test'
+    render(<VideoPlayer roomId={roomId} videoUrl={source} socket={mockSocket} />)
+    expect(document.querySelector('video')).toHaveAttribute('src', source)
+  })
+
+  it('bloquea formatos desconocidos', () => {
+    render(<VideoPlayer roomId={roomId} videoUrl="https://example.com/video.exe" socket={mockSocket} />)
     const videoElement = document.querySelector('video')
     expect(videoElement?.getAttribute('src')).toBeNull()
-    expect(screen.getByText(/Solo se permiten videos MP4/i)).toBeInTheDocument()
+    expect(screen.getByText(/Se admiten MP4/i)).toBeInTheDocument()
   })
 
   it('joins room on mount if socket is connected', () => {

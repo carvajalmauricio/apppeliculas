@@ -24,7 +24,7 @@ export default function CreateRoomForm({ action = createRoom }: Props) {
 
     const normalized = normalizeVideoUrl(value)
     if (!isVideoUrl(normalized)) {
-      setError('Pega un enlace HTTP o HTTPS a un MP4 o a un video sin extensión.')
+      setError('Pega un enlace HTTP o HTTPS a un MP4, MKV o a un video sin extensión.')
       return
     }
 
@@ -117,7 +117,7 @@ export default function CreateRoomForm({ action = createRoom }: Props) {
         
         {/* Helper text */}
         <p className="mt-2 text-xs text-gray-500">
-          Se admiten enlaces MP4 y enlaces de video sin extensión.
+          Se admiten enlaces MP4, MKV y enlaces de video sin extensión.
         </p>
       </div>
 

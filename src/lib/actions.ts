@@ -11,7 +11,7 @@ export async function createRoom(formData: FormData): Promise<{ roomId: string }
   const result = videoUrlSchema.safeParse(formData.get('videoUrl'))
 
   if (!result.success) {
-    return { error: 'Pega un enlace directo a un video MP4 o sin extensión.' }
+    return { error: 'Pega un enlace directo a un video MP4, MKV o sin extensión.' }
   }
 
   try {

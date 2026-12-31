@@ -63,7 +63,7 @@ export default function Playlist({ roomId, socket, isHost, currentVideoUrl, onVi
       const pathname = urlObj.pathname
       const filename = pathname.split('/').pop() || 'Video'
       if (filename.length > 100 || !filename.includes('.')) return `Video de ${urlObj.hostname}`
-      return decodeURIComponent(filename.replace('.mp4', ''))
+      return decodeURIComponent(filename.replace(/\.(mp4|mkv)$/i, ''))
     } catch {
       return 'Video'
     }
@@ -75,7 +75,7 @@ export default function Playlist({ roomId, socket, isHost, currentVideoUrl, onVi
 
     const normalized = normalizeVideoUrl(newUrl)
     if (!isVideoUrl(normalized)) {
-      setError('Pega un enlace directo a un video MP4 o sin extensión.')
+      setError('Pega un enlace directo a un video MP4, MKV o sin extensión.')
       return
     }
 

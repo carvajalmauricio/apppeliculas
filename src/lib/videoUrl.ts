@@ -4,7 +4,7 @@ export function isVideoUrl(value: string): boolean {
     const url = new URL(value)
     if (url.username || url.password) return false
     const filename = url.pathname.split('/').pop() || ''
-    return /\.mp4$/i.test(filename) || !filename.includes('.')
+    return /\.(mp4|mkv)$/i.test(filename) || !filename.includes('.')
   } catch {
     return false
   }
