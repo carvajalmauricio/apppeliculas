@@ -32,6 +32,14 @@ describe('VideoPlayer Component', () => {
   const roomId = 'test-room'
   const videoUrl = 'https://example.com/video.mp4'
 
+  it('preserves extensionless stream tokens and query parameters', () => {
+    const source = 'https://example.com/api/videos/stream/' + 'a'.repeat(650) + '?sig=A%2FB'
+    render(<VideoPlayer roomId={roomId} videoUrl={source} socket={mockSocket} />)
+    const video = document.querySelector('video')
+    expect(video).toHaveAttribute('src', source)
+    expect(video).not.toHaveAttribute('crossorigin')
+  })
+
   it('renders video player with correct URL', () => {
     render(<VideoPlayer roomId={roomId} videoUrl={videoUrl} socket={mockSocket} />)
     const videoElement = document.querySelector('video')

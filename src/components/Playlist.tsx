@@ -20,7 +20,7 @@ interface PlaylistProps {
   onVideoChange: (url: string) => void
 }
 
-const MP4_REGEX = /\.mp4(\?.*)?$/i
+import { isVideoUrl, normalizeVideoUrl } from '../lib/videoUrl'
 
 export default function Playlist({ roomId, socket, isHost, currentVideoUrl, onVideoChange }: PlaylistProps) {
   const [playlist, setPlaylist] = useState<PlaylistItem[]>([])
@@ -62,6 +62,7 @@ export default function Playlist({ roomId, socket, isHost, currentVideoUrl, onVi
       const urlObj = new URL(url)
       const pathname = urlObj.pathname
       const filename = pathname.split('/').pop() || 'Video'
+      if (filename.length > 100 || !filename.includes('.')) return `Video de ${urlObj.hostname}`
       return decodeURIComponent(filename.replace('.mp4', ''))
     } catch {
       return 'Video'
@@ -72,19 +73,9 @@ export default function Playlist({ roomId, socket, isHost, currentVideoUrl, onVi
     if (!socket || !isHost) return
     setError(null)
 
-    let normalized = newUrl.trim()
-    if (!/^https?:\/\//i.test(normalized)) {
-      normalized = `https://${normalized}`
-    }
-
-    try {
-      const parsed = new URL(normalized)
-      if (!MP4_REGEX.test(parsed.pathname)) {
-        setError('Solo se permiten URLs de archivos MP4')
-        return
-      }
-    } catch {
-      setError('URL inválida')
+    const normalized = normalizeVideoUrl(newUrl)
+    if (!isVideoUrl(normalized)) {
+      setError('Pega un enlace directo a un video MP4 o sin extensión.')
       return
     }
 
@@ -164,7 +155,7 @@ export default function Playlist({ roomId, socket, isHost, currentVideoUrl, onVi
                   type="url"
                   value={newUrl}
                   onChange={(e) => setNewUrl(e.target.value)}
-                  placeholder="URL del video MP4..."
+                  placeholder="URL del video..."
                   className="flex-1 bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-purple-500"
                   onKeyDown={(e) => e.key === 'Enter' && handleAddVideo()}
                 />

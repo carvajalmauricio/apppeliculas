@@ -1,5 +1,6 @@
 "use client"
 
+import { isVideoUrl, normalizeVideoUrl } from '../../lib/videoUrl'
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createRoom } from '@/lib/actions'
@@ -9,8 +10,6 @@ interface Props {
   action?: typeof createRoom
 }
 
-const MP4_REGEX = /\.mp4(\?.*)?$/i
-
 export default function CreateRoomForm({ action = createRoom }: Props) {
   const router = useRouter()
   const [error, setError] = useState<string | null>(null)
@@ -18,37 +17,14 @@ export default function CreateRoomForm({ action = createRoom }: Props) {
   const [submitting, setSubmitting] = useState(false)
   const [focused, setFocused] = useState(false)
 
-  const normalizeUrl = (url: string) => {
-    if (!/^https?:\/\//i.test(url)) {
-      return `https://${url}`
-    }
-    return url
-  }
-
-  const isValidMp4 = (url: string): boolean => {
-    try {
-      const parsed = new URL(normalizeUrl(url))
-      return MP4_REGEX.test(parsed.pathname)
-    } catch {
-      return false
-    }
-  }
-
   const onSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (submitting) return
     setError(null)
 
-    const normalized = normalizeUrl(value.trim())
-
-    try {
-      const parsed = new URL(normalized)
-      if (!MP4_REGEX.test(parsed.pathname)) {
-        setError('Solo se permiten URLs de archivos MP4.')
-        return
-      }
-    } catch {
-      setError('URL inválida. Incluye http(s) y un archivo MP4.')
+    const normalized = normalizeVideoUrl(value)
+    if (!isVideoUrl(normalized)) {
+      setError('Pega un enlace HTTP o HTTPS a un MP4 o a un video sin extensión.')
       return
     }
 
@@ -78,7 +54,7 @@ export default function CreateRoomForm({ action = createRoom }: Props) {
     }
   }
 
-  const showValidIndicator = value.length > 0 && isValidMp4(value)
+  const showValidIndicator = value.length > 0 && isVideoUrl(normalizeVideoUrl(value))
 
   return (
     <form onSubmit={onSubmit} className="mt-8 space-y-5" noValidate>
@@ -141,7 +117,7 @@ export default function CreateRoomForm({ action = createRoom }: Props) {
         
         {/* Helper text */}
         <p className="mt-2 text-xs text-gray-500">
-          Pega el enlace directo a un archivo MP4
+          Se admiten enlaces MP4 y enlaces de video sin extensión.
         </p>
       </div>
 

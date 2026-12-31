@@ -3,16 +3,15 @@
 import { prisma } from './prisma'
 import { z } from 'zod'
 
-const videoUrlSchema = z.string().url().refine((value) => {
-  const url = new URL(value)
-  return ['http:', 'https:'].includes(url.protocol) && /\.mp4$/i.test(url.pathname)
-})
+import { isVideoUrl } from './videoUrl'
+
+const videoUrlSchema = z.string().refine(isVideoUrl)
 
 export async function createRoom(formData: FormData): Promise<{ roomId: string } | { error: string }> {
   const result = videoUrlSchema.safeParse(formData.get('videoUrl'))
 
   if (!result.success) {
-    return { error: 'Pega una URL http(s) directa a un archivo MP4.' }
+    return { error: 'Pega un enlace directo a un video MP4 o sin extensión.' }
   }
 
   try {

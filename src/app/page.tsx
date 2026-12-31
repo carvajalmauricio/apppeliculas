@@ -35,7 +35,7 @@ export default function Home() {
         
         {/* Footer */}
         <p className="text-center text-xs text-gray-600">
-          Solo se admiten archivos MP4 con acceso público
+          Cada participante necesita acceso al video.
         </p>
       </div>
     </div>

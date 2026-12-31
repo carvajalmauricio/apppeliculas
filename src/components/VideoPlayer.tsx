@@ -1,6 +1,7 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { isVideoUrl } from '../lib/videoUrl'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Touch as ReactTouch } from 'react'
 import { Socket } from 'socket.io-client'
 import { Settings, VolumeX } from 'lucide-react'
@@ -89,18 +90,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     }
   }, [isHostExternal, isHost])
 
-  const isMp4Source = useMemo(() => {
-    try {
-      const urlObj = new URL(processedUrl, window.location.href)
-      const pathMatches = /\.mp4($|\?)/i.test(urlObj.pathname)
-      const nestedUrl = urlObj.searchParams.get('url')
-      const nestedMatches = nestedUrl ? /\.mp4($|\?)/i.test(new URL(nestedUrl, window.location.href).pathname) : false
-      return pathMatches || nestedMatches
-    } catch {
-      // For relative URLs without window present in SSR
-      return processedUrl.toLowerCase().includes('.mp4')
-    }
-  }, [processedUrl])
+  const validSource = isVideoUrl(videoUrl)
 
   const bumpControls = useCallback(() => {
     setShowControls(true)
@@ -220,7 +210,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     const video = videoRef.current
     if (!video) return
 
-    if (!isMp4Source) {
+    if (!validSource) {
       console.warn('Formato no soportado, solo MP4. Motivo:', reason)
       return
     }
@@ -294,7 +284,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     } catch (error) {
       onFailure(error)
     }
-  }, [clearPlayBlock, isMp4Source, videoUrl])
+  }, [clearPlayBlock, validSource, videoUrl])
 
   // Connect to socket
   useEffect(() => {
@@ -563,7 +553,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       return;
     }
 
-    if (!isMp4Source) {
+    if (!validSource) {
       console.warn('Solo se permiten videos MP4')
       return
     }
@@ -871,7 +861,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     video.setAttribute('x5-video-player-type', 'h5')
     video.setAttribute('x5-video-player-fullscreen', 'true')
     video.setAttribute('controlsList', 'nodownload nofullscreen noremoteplayback')
-  }, [isMp4Source])
+  }, [validSource])
 
   const handleTouchStart = (e: React.TouchEvent) => {
     bumpControls()
@@ -1047,7 +1037,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       />
 
       {/* Error overlays */}
-      {!isMp4Source && (
+      {!validSource && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/90 backdrop-blur-sm">
           <div className="text-center px-6 py-8 max-w-md">
             <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-red-500/20 flex items-center justify-center">
@@ -1089,7 +1079,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       {/* Video element */}
       <video
         ref={videoRef}
-        src={isMp4Source ? processedUrl : undefined}
+        src={validSource ? processedUrl : undefined}
         className="w-full h-auto touch-manipulation select-none"
         playsInline
         preload="metadata"
@@ -1098,7 +1088,11 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
           clearPlayBlock()
           setPlaybackError(null)
         }}
-        crossOrigin="anonymous"
+        onError={() => {
+          clearPlayBlock()
+          setIsPlaying(false)
+          setPlaybackError('No se pudo cargar el video. Comprueba si el enlace caducó o si el proveedor permite reproducirlo en este dispositivo.')
+        }}
         onPlay={() => {
           setIsPlaying(true)
           bumpControls()

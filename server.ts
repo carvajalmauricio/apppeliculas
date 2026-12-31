@@ -1,3 +1,4 @@
+import { isVideoUrl } from "./src/lib/videoUrl";
 import "dotenv/config";
 import { createServer } from "node:http";
 import next from "next";
@@ -45,7 +46,7 @@ app.prepare().then(() => {
   const usernameSchema = z.string().trim().min(1).max(50);
   const timeSchema = z.number().finite().nonnegative();
   const messageSchema = z.string().trim().min(1).max(500);
-  const urlSchema = z.string().url().max(2000);
+  const urlSchema = z.string().refine(isVideoUrl);
   const emojiSchema = z.string().min(1).max(10);
   const coordSchema = z.number().min(0).max(100);
 
