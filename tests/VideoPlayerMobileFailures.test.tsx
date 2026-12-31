@@ -83,6 +83,23 @@ describe('VideoPlayer Mobile Failures', () => {
     expect(videoElement).toHaveAttribute('src', localVideoUrl)
   })
 
+  it('lets a guest retry a blocked remote play before metadata is ready', async () => {
+    render(<VideoPlayer roomId={roomId} videoUrl="https://example.com/vid.mp4" socket={mockSocket} />)
+    const video = document.querySelector('video')!
+    Object.defineProperty(video, 'readyState', { value: 0 })
+    fireEvent.click(video)
+    vi.mocked(video.play).mockRejectedValueOnce(new DOMException('Blocked', 'NotAllowedError'))
+    const remotePlay = vi.mocked(mockSocket.on).mock.calls.find(([event]) => event === 'play')![1]
+    await act(async () => { remotePlay({ time: 12 }) })
+    expect(video.muted).toBe(true)
+    const retry = screen.getByRole('button', { name: 'Pulsa para reproducir' })
+    fireEvent.click(retry)
+    expect(video.play).toHaveBeenCalledTimes(2)
+    fireEvent.playing(video)
+    expect(retry).not.toBeInTheDocument()
+    expect(mockSocket.emit).not.toHaveBeenCalledWith('play', expect.anything())
+  })
+
   it('handles video error gracefully in safePlay', () => {
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})

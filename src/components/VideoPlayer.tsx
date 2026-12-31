@@ -38,7 +38,14 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
   const [isLocalBuffered, setIsLocalBuffered] = useState(false)
   const [bufferingTimeout, setBufferingTimeout] = useState<NodeJS.Timeout | null>(null)
   const [autoPlayBlocked, setAutoPlayBlocked] = useState(false)
-  const [hasUserGesture, setHasUserGesture] = useState(false)
+  const waitingForTap = useRef(false)
+  const audioEnabled = useRef(false)
+  const playAttempt = useRef(0)
+  const clearPlayBlock = useCallback(() => {
+    playAttempt.current++
+    waitingForTap.current = false
+    setAutoPlayBlocked(false)
+  }, [])
   const [showControls, setShowControls] = useState(true)
   const hideControlsTimer = useRef<number | null>(null)
   const [mediaState, setMediaState] = useState({ currentTime: 0, duration: 0, buffered: 0 })
@@ -203,9 +210,11 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       }
       return url
     }
+    clearPlayBlock()
+    setPlaybackError(null)
     setProcessedUrl(fixUrl(videoUrl))
     proxyFallbackTried.current = false
-  }, [videoUrl])
+  }, [videoUrl, clearPlayBlock])
 
   const safePlay = useCallback((reason: string) => {
     const video = videoRef.current
@@ -221,18 +230,16 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       return
     }
 
-    const bypassReadyState = reason.startsWith('remote') || reason.includes('sync')
-
-    if (autoPlayBlocked && !hasUserGesture) {
-      console.warn('Auto-play previously blocked, waiting for user gesture. reason:', reason)
-      return
-    }
+    const localPlay = reason === 'user-gesture' || reason === 'host-click'
+    if (waitingForTap.current && !localPlay) return
+    const attempt = ++playAttempt.current
 
     if (video.error) {
+      clearPlayBlock()
       if (typeof video.error.code === 'number' && video.error.code !== 0) {
         if (video.error.code === 4) {
           console.error('Video element has error: code=%s, message=%s', video.error.code, video.error.message || 'unknown')
-          if (!proxyFallbackTried.current) {
+          if (process.env.NODE_ENV !== 'production' && !proxyFallbackTried.current) {
             proxyFallbackTried.current = true
             const proxied = `/api/proxy-video?url=${encodeURIComponent(videoUrl)}`
             console.warn('Video error code 4, retrying through proxy', { reason, proxied })
@@ -255,34 +262,40 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       console.warn('Video element reports error without code, attempting play anyway:', video.error)
     }
 
-    if (!hasUserGesture && !video.muted) {
+    // Call play synchronously on tap, even before Safari has loaded metadata.
+    if (localPlay && !audioEnabled.current) {
+      audioEnabled.current = true
+      video.muted = false
+    } else if (!audioEnabled.current) {
       video.muted = true
-      setIsMuted(true)
+    }
+    setIsMuted(video.muted)
+    setPlaybackError(null)
+
+    const onFailure = (err: unknown) => {
+      if (attempt !== playAttempt.current || video !== videoRef.current) return
+      const name = err && typeof err === 'object' && 'name' in err ? err.name : ''
+      if (name === 'AbortError') return
+      isRemoteUpdate.current = false
+      setIsPlaying(false)
+      if (name === 'NotAllowedError') {
+        waitingForTap.current = true
+        setAutoPlayBlocked(true)
+        return
+      }
+      clearPlayBlock()
+      setPlaybackError(name === 'NotSupportedError'
+        ? 'El navegador no admite este video o el enlace ya no está disponible. Prueba un MP4 con video H.264 y audio AAC.'
+        : 'No se pudo cargar el video. Comprueba la conexión y el enlace.')
     }
 
-    if (video.readyState < 2 && !hasUserGesture && !bypassReadyState) {
-      console.warn('Delaying play, readyState < 2 and no user gesture yet. reason:', reason)
-      return
+    try {
+      video.play()?.catch(onFailure)
+    } catch (error) {
+      onFailure(error)
     }
+  }, [clearPlayBlock, isMp4Source, videoUrl])
 
-    const playPromise = video.play()
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch((err: unknown) => {
-        if (err && typeof err === 'object' && 'name' in err && (err as { name?: string }).name === 'AbortError') {
-          console.warn('Play aborted (AbortError), will allow next attempt to retry')
-          return
-        }
-
-        console.error('Failed to play video:', err)
-        if (err && typeof err === 'object' && 'name' in err && ((err as { name?: string }).name === 'NotAllowedError' || (err as { name?: string }).name === 'NotSupportedError')) {
-          setAutoPlayBlocked(true)
-          setIsPlaying(false)
-          setPlaybackError('No se pudo reproducir el video. Revisa compatibilidad y permisos de autoplay.')
-        }
-      })
-    }
-  }, [autoPlayBlocked, hasUserGesture, isMp4Source, videoUrl])
-  
   // Connect to socket
   useEffect(() => {
     if (!socket) return
@@ -352,12 +365,12 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
         }
         isRemoteUpdate.current = true;
         safePlay('remote-play');
-        setIsPlaying(true);
         console.log('Video playing');
       }
     })
 
     socket.on('pause', ({ time }: { time: number }) => {
+      clearPlayBlock()
       console.log(`Received pause event at ${time}s`);
       if (videoRef.current) {
         isRemoteUpdate.current = true;
@@ -383,9 +396,9 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
                 videoRef.current.currentTime = time;
             }
             
+            if (!remoteIsPlaying) clearPlayBlock()
             if (remoteIsPlaying && videoRef.current.paused) {
-            safePlay('sync-response');
-            setIsPlaying(true);
+              safePlay('sync-response');
             } else if (!remoteIsPlaying && !videoRef.current.paused) {
                 videoRef.current.pause();
                 setIsPlaying(false);
@@ -395,6 +408,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
 
     socket.on('sync-check', ({ time, isPlaying: remoteIsPlaying, sentAt }: { time: number, isPlaying: boolean, sentAt?: number }) => {
       if (videoRef.current && !isHost) { // Only non-hosts sync to host
+         if (!remoteIsPlaying) clearPlayBlock()
          const networkDelay = sentAt ? (Date.now() - sentAt) / 1000 : 0;
          const targetTime = time + networkDelay;
          const diff = Math.abs(videoRef.current.currentTime - targetTime);
@@ -406,7 +420,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
          if (remoteIsPlaying !== !videoRef.current.paused) {
          if (remoteIsPlaying) safePlay('sync-check');
            else videoRef.current.pause();
-           setIsPlaying(remoteIsPlaying);
+           if (!remoteIsPlaying) setIsPlaying(false);
          }
       }
     });
@@ -430,8 +444,8 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
 
       if (persistedPlaying) {
         safePlay('persisted-state');
-        setIsPlaying(true);
       } else {
+        clearPlayBlock()
         video.pause();
         setIsPlaying(false);
       }
@@ -450,7 +464,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
       socket.off('host-changed')
       socket.off('persisted-state')
     }
-  }, [bufferingTimeout, isHost, roomId, safePlay, socket, username])
+  }, [bufferingTimeout, clearPlayBlock, isHost, roomId, safePlay, socket, username])
 
   // Periodic time update from host
     useEffect(() => {
@@ -577,16 +591,10 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
     }
     
     if (videoRef.current) {
-      setHasUserGesture(true);
-      setAutoPlayBlocked(false);
-      const currentTime = videoRef.current.currentTime;
-      console.log(`Host initiating play at ${currentTime}s`);
-      safePlay('host-click');
-      setIsPlaying(true);
-      if (socket) {
-        socket.emit('play', { roomId, time: currentTime })
-      }
-      // socket.emit('play') is handled by onPlay
+      isRemoteUpdate.current = true
+      setIsPlaying(true)
+      safePlay('host-click')
+      socket.emit('play', { roomId, time: videoRef.current.currentTime })
     }
   }
 
@@ -647,6 +655,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
 
   const toggleMute = () => {
     if (videoRef.current) {
+      audioEnabled.current = true
       videoRef.current.muted = !videoRef.current.muted
       setIsMuted(videoRef.current.muted)
       if (!videoRef.current.muted && volume === 0) {
@@ -658,6 +667,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
 
   const handleVolumeChange = (newVolume: number) => {
     if (videoRef.current) {
+      audioEnabled.current = true
       const clampedVolume = Math.max(0, Math.min(1, newVolume))
       videoRef.current.volume = clampedVolume
       setVolume(clampedVolume)
@@ -864,8 +874,6 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
   }, [isMp4Source])
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    setHasUserGesture(true)
-    setAutoPlayBlocked(false)
     bumpControls()
     touchStartRef.current = e.touches[0]
   }
@@ -1046,7 +1054,7 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
               <Settings className="w-8 h-8 text-red-400" />
             </div>
             <p className="text-white font-semibold text-lg mb-2">Formato no soportado</p>
-            <p className="text-gray-400 text-sm">Solo se permiten videos en formato MP4. Por favor, actualiza la fuente del video.</p>
+            <p className="text-gray-400 text-sm">Solo se permiten videos MP4. Por favor, actualiza la fuente del video.</p>
           </div>
         </div>
       )}
@@ -1063,15 +1071,11 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
         </div>
       )}
       
-      {autoPlayBlocked && !hasUserGesture && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/80 backdrop-blur-sm">
+      {autoPlayBlocked && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
           <button
             type="button"
-            onClick={() => {
-              setHasUserGesture(true)
-              setAutoPlayBlocked(false)
-              safePlay('user-gesture')
-            }}
+            onClick={() => safePlay('user-gesture')}
             className="group flex flex-col items-center gap-4 px-8 py-6 rounded-2xl bg-gradient-to-b from-blue-600 to-blue-700 text-white shadow-2xl hover:from-blue-500 hover:to-blue-600 transition-all duration-300 hover:scale-105"
           >
             <div className="w-16 h-16 rounded-full bg-white/20 flex items-center justify-center group-hover:bg-white/30 transition">
@@ -1089,7 +1093,11 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
         className="w-full h-auto touch-manipulation select-none"
         playsInline
         preload="metadata"
-        muted={isMuted || !hasUserGesture || autoPlayBlocked}
+        muted={isMuted}
+        onPlaying={() => {
+          clearPlayBlock()
+          setPlaybackError(null)
+        }}
         crossOrigin="anonymous"
         onPlay={() => {
           setIsPlaying(true)
@@ -1117,8 +1125,6 @@ export default function VideoPlayer({ roomId, videoUrl, socket, socketStatus = '
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onClick={() => {
-          setHasUserGesture(true)
-          setAutoPlayBlocked(false)
           bumpControls()
         }}
       />
